@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Action Platformer — Gear System (Prototype)</title>
+  <style>
+    :root{--bg:#0b1220;--fg:#e6eef6;--accent:#ff7b7b;--plat:#2b3a55}
+    html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial}
+    body{display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#081021,#0b1220);color:var(--fg)}
+    #game{width:960px;height:540px;background:#081226;border-radius:10px;box-shadow:0 15px 40px rgba(2,6,23,.7);overflow:hidden;position:relative}
+    canvas{display:block;background:linear-gradient(#0b1226,#07111b);}
+    .ui{position:absolute;left:12px;top:12px;color:var(--fg);font-weight:600}
+    .ui .score{font-size:18px}
+    .ui .controls{position:absolute;right:12px;top:12px;text-align:right}
+    .hint{position:absolute;bottom:12px;left:12px;font-size:13px;opacity:.9}
+    .centerMsg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+    .btn{pointer-events:auto;display:inline-block;padding:10px 14px;background:var(--accent);color:#111;border-radius:8px;font-weight:700;margin-left:8px;cursor:pointer}
+    .gearBadge{position:absolute;left:12px;top:68px;background:rgba(255,255,255,0.04);padding:6px 10px;border-radius:8px}
+  </style>
+</head>
+<body>
+  <div id="game">
+    <canvas id="c" width="960" height="540"></canvas>
+    <div class="ui">
+      <div class="score">Score: <span id="score">0</span></div>
+      <div class="lives">Lives: <span id="lives">3</span></div>
+    </div>
+    <div class="ui controls">
+      <div>Level: <span id="level">1</span></div>
+    </div>
+    <div class="gearBadge">Gear: <span id="gearName">Gear 1</span></div>
+    <div class="hint">Arrows / WASD to move — Z / K to attack (stretch punch) — R to restart</div>
+    <div class="centerMsg" id="centerMsg"></div>
+  </div>
+
+<script>
+// Gear-based Action Platformer Prototype
+// - Programmatic 'sprite sheet' for Gear1 (yellow vest / orange shorts)
+// - Progressive gear unlocks: Gear2 @ score>=100, Gear3 @ score>=250 or next level
+// - Stretch punch attack with varying range per gear
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W = canvas.width, H = canvas.height;
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const levelEl = document.getElementById('level');
+const gearNameEl = document.getElementById('gearName');
+const centerMsg = document.getElementById('centerMsg');
+
+const keys = {};
+window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()]=true; if(e.key==='r') init(); });
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()]=false; });
+
+let player, platforms, enemies, collectibles, bullets;
+let gravity = 0.9;
+let score=0, lives=3, level=1;
+let playing=true;
+
+// Gear definitions
+const GEARS = {
+  1: { name: 'Gear 1', speed: 4.2, jump: 15, punchRange: 48, punchDamage:1, tint:null },
+  2: { name: 'Gear 2', speed: 5.2, jump: 16, punchRange: 80, punchDamage:2, tint:'rgba(255,80,50,0.18)' },
+  3: { name: 'Gear 3', speed: 4.8, jump: 18, punchRange: 140, punchDamage:4, tint:'rgba(255,180,0,0.20)' }
+};
+let currentGear = 1;
+
+// Programmatic sprite sheet for Gear1 frames (we draw frames to an offscreen canvas)
+const SPR_W = 64, SPR_H = 64; // frame size
+const FRAMES = { idle:4, run:6, jump:1, attack:6 };
+let spriteSheet;
+
+function buildSpriteSheet(){
+  // build a simple colourful anime-like sprite by drawing to an offscreen canvas
+  const cols = Math.max(FRAMES.idle,FRAMES.run,FRAMES.attack);
+  spriteSheet = document.createElement('canvas');
+  spriteSheet.width = SPR_W * cols;
+  spriteSheet.height = SPR_H * 3; // rows: idle, run, attack
+  const sctx = spriteSheet.getContext('2d');
+
+  // helper to draw hero in different frame offsets
+  function drawHeroAt(sx,sy,frameIndex,action){
+    sctx.save(); sctx.translate(sx,sy);
+    // body shadow
+    sctx.fillStyle = '#08111a'; sctx.beginPath(); sctx.ellipse(32,44,24,6,0,0,Math.PI*2); sctx.fill();
+    // torso (yellow vest)
+    sctx.fillStyle = '#ffea57'; sctx.fillRect(20,18,24,24);
+    // shorts (orange)
+    sctx.fillStyle = '#ff8b2b'; sctx.fillRect(18,38,28,14);
+    // head
+    sctx.fillStyle = '#ffd6b5'; sctx.beginPath(); sctx.arc(32,12,10,0,Math.PI*2); sctx.fill();
+    // hat brim
+    sctx.fillStyle = '#e7c06f'; sctx.fillRect(12,4,40,6);
+    // straw hat crown
+    sctx.strokeStyle='#b88f46'; sctx.lineWidth=2; sctx.strokeRect(20,0,24,6);
+    // eye (simple)
+    sctx.fillStyle='#111'; sctx.fillRect(26,10,4,4);
+    // variation for frames: arm position, stretch effect
+    sctx.fillStyle='#ffd6b5';
+    if(action==='idle'){
+      // arms relaxed
+      sctx.fillRect(12,22,6,18); sctx.fillRect(46,22,6,18);
+    } else if(action==='run'){
+      // running arms: alternate by frameIndex
+      const f = frameIndex%6;
+      sctx.fillRect(12 + (f<3? -2:2),20 + (f%2?2:0),6,18);
+      sctx.fillRect(46 + (f<3? 2:-2),20 + (f%2?0:2),6,18);
+    } else if(action==='attack'){
+      // stretch punch: draw elongated arm
+      // draw trailing segments to simulate stretch
+      const t = frameIndex/ (FRAMES.attack-1);
+      const length = 16 + Math.round(t*80);
+      // shoulder
+      sctx.fillRect(46,22,8,12);
+      // segmented stretched arm
+      for(let i=0;i<6;i++){
+        const seg = Math.max(6, Math.round(length*(1 - i*0.16)));
+        sctx.beginPath(); sctx.ellipse(46 + 10 + (i*(length/3)), 26, seg/2, seg/3, 0, 0, Math.PI*2);
+        sctx.fillStyle = '#ffd6b5'; sctx.fill();
+      }
+      // fist
+      sctx.fillStyle='#ffd6b5'; sctx.beginPath(); sctx.arc(46 + 10 + length, 26, 8, 0, Math.PI*2); sctx.fill();
+    }
+
+    sctx.restore();
+  }
+
+  // draw idle row
+  for(let i=0;i<FRAMES.idle;i++) drawHeroAt(i*SPR_W,0,i,'idle');
+  // draw run row
+  for(let i=0;i<FRAMES.run;i++) drawHeroAt(i*SPR_W,SPR_H,i,'run');
+  // draw attack row
+  for(let i=0;i<FRAMES.attack;i++) drawHeroAt(i*SPR_W,SPR_H*2,i,'attack');
+}
+
+// Entities
+class Player{
+  constructor(x,y){ this.x=x; this.y=y; this.w=36; this.h=52; this.vx=0; this.vy=0; this.grounded=false; this.frame=0; this.action='idle'; this.facing=1; this.attackFrame=0; }
+  update(){
+    const gear = GEARS[currentGear];
+    let left=keys['arrowleft']||keys['a'];
+    let right=keys['arrowright']||keys['d'];
+    let jump=keys['arrowup']||keys['w']||keys[' '];
+    let atk=keys['z']||keys['k'];
+    if(left){ this.vx = -gear.speed; this.facing=-1; this.action='run'; }
+    else if(right){ this.vx = gear.speed; this.facing=1; this.action='run'; }
+    else { this.vx *= 0.8; if(Math.abs(this.vx)<0.2) { this.vx=0; if(this.grounded) this.action='idle'; } }
+    if(jump){ if(this.grounded){ this.vy = -gear.jump; this.grounded=false; this.action='jump'; } }
+    if(atk && this.attackFrame<=0){ this.attackFrame = FRAMES.attack; this.action='attack'; playSound(880,0.04); }
+    if(this.attackFrame>0){ this.attackFrame--; if(this.attackFrame<=0){ this.action='idle'; } }
+    this.vy += gravity; this.x += this.vx; this.y += this.vy;
+    // bounds & simplistic collisions
+    if(this.x<0) this.x=0; if(this.x+this.w>W) this.x=W-this.w;
+    this.grounded=false;
+    for(let p of platforms){ if(rectIntersect(this.x,this.y,this.w,this.h,p.x,p.y,p.w,p.h)){
+      if(this.vy>0 && (this.y+this.h - this.vy) <= p.y+4){ this.y = p.y - this.h; this.vy = 0; this.grounded=true; }
+    }}
+    // update frame timer
+    this.frame += 0.2 * (gear.speed/4.2);
+  }
+  draw(){
+    // draw tint effect for gear if present
+    if(GEARS[currentGear].tint){ ctx.fillStyle = GEARS[currentGear].tint; ctx.fillRect(0,0,W,H); ctx.globalCompositeOperation='destination-atop'; }
+
+    // determine sprite row & frame
+    let row=0, frameIndex=0;
+    if(this.action==='idle'){ row=0; frameIndex = Math.floor(this.frame)%FRAMES.idle; }
+    else if(this.action==='run'){ row=1; frameIndex = Math.floor(this.frame)%FRAMES.run; }
+    else if(this.action==='attack'){ row=2; // map remaining attack frames to index
+      const progress = Math.max(0, FRAMES.attack - this.attackFrame);
+      frameIndex = Math.min(FRAMES.attack-1, progress);
+    } else { row=0; frameIndex=0; }
+
+    const sx = frameIndex * SPR_W;
+    const sy = row * SPR_H;
+    ctx.save();
+    // flip if facing left
+    if(this.facing===-1){ ctx.translate(this.x+this.w, this.y); ctx.scale(-1,1); ctx.drawImage(spriteSheet, sx, sy, SPR_W, SPR_H, 0, 0, this.w, this.h); }
+    else { ctx.drawImage(spriteSheet, sx, sy, SPR_W, SPR_H, this.x, this.y, this.w, this.h); }
+    ctx.restore();
+
+    if(GEARS[currentGear].tint){ ctx.globalCompositeOperation='source-over'; }
+
+    // debug: draw attack hitbox when attacking
+    if(this.action==='attack'){
+      const gear = GEARS[currentGear];
+      const reach = gear.punchRange;
+      const hx = (this.facing===1) ? this.x + this.w : this.x - reach;
+      ctx.fillStyle = 'rgba(255,200,0,0.12)'; ctx.fillRect(hx, this.y+12, reach, this.h-20);
+      // perform attack checks
+      for(let e of enemies){ if(e.dead) continue; if(rectIntersect(hx,this.y+12,reach,this.h-20,e.x,e.y,e.w,e.h)){ e.dead=true; score += 20*gear.punchDamage; scoreEl.textContent = score; playSound(700,0.06); }}
+    }
+  }
+}
+
+class Platform{ constructor(x,y,w,h){ this.x=x; this.y=y; this.w=w; this.h=h; } draw(){ ctx.fillStyle='#1f2b42'; ctx.fillRect(this.x,this.y,this.w,this.h); }}
+class Enemy{ constructor(x,y,range=80){ this.x=x; this.y=y; this.w=32; this.h=32; this.vx=1.2; this.range=range; this.startX=x; this.dead=false; this.frame=0; } update(){ if(this.dead) return; this.x += this.vx; if(this.x > this.startX + this.range || this.x < this.startX - this.range) this.vx *= -1; this.frame += 0.12; } draw(){ if(this.dead) return; ctx.save(); ctx.translate(this.x+this.w/2, this.y+this.h/2); ctx.rotate(Math.sin(this.frame)*0.06); ctx.fillStyle='#ff6b6b'; ctx.fillRect(-this.w/2, -this.h/2, this.w, this.h); ctx.restore(); }}
+class Collectible{ constructor(x,y){ this.x=x; this.y=y; this.r=8; this.collected=false; this.frame=Math.random()*6; } draw(){ if(this.collected) return; this.frame += 0.12; ctx.fillStyle='#7bf5a7'; ctx.beginPath(); ctx.arc(this.x, this.y + Math.sin(this.frame)*3, this.r, 0, Math.PI*2); ctx.fill(); }}
+
+function rectIntersect(x1,y1,w1,h1,x2,y2,w2,h2){ return !(x2>x1+w1||x2+w2<x1||y2>y1+h1||y2+h1<y1); }
+
+// Levels
+const LEVELS = [
+  { platforms:[ [0,500,960,40],[80,400,160,16],[300,340,160,16],[560,280,160,16],[760,380,120,16] ], enemies:[ [420,308,120], [760,348,60] ], coins:[ [120,370],[340,310],[620,250],[820,350] ], start:[40,440] },
+  { platforms:[ [0,500,960,40],[50,420,120,16],[200,360,140,16],[380,300,160,16],[620,360,160,16],[780,260,120,16] ], enemies:[ [260,328,100],[700,328,140] ], coins:[ [70,390],[240,330],[460,270],[700,330],[840,230] ], start:[40,440] }
+];
+
+function spawnLevel(i){ platforms=[]; enemies=[]; collectibles=[]; bullets=[]; const L = LEVELS[i%LEVELS.length]; for(let p of L.platforms) platforms.push(new Platform(...p)); for(let e of L.enemies) enemies.push(new Enemy(e[0], e[1], e[2])); for(let c of L.coins) collectibles.push(new Collectible(c[0], c[1])); player = new Player(L.start[0], L.start[1]); }
+
+function init(){ score=0; lives=3; level=1; currentGear=1; gearNameEl.textContent = GEARS[currentGear].name; buildSpriteSheet(); spawnLevel(0); levelEl.textContent=level; scoreEl.textContent=score; livesEl.textContent=lives; playing=true; centerMsg.innerHTML=''; }
+
+function checkGearUnlocks(){ if(currentGear===1 && score>=100){ currentGear=2; gearNameEl.textContent = GEARS[currentGear].name; flashCenter(`Unlocked Gear 2!`); } if(currentGear===2 && score>=250){ currentGear=3; gearNameEl.textContent = GEARS[currentGear].name; flashCenter(`Unlocked Gear 3!`); } }
+
+function flashCenter(msg){ centerMsg.innerHTML = `<div style="background:rgba(0,0,0,0.6);padding:14px;border-radius:10px;">${msg}</div>`; setTimeout(()=>{ if(centerMsg) centerMsg.innerHTML=''; },1600); }
+
+function playSound(freq=440,dur=0.06,vol=0.12){ try{ const a = new (window.AudioContext||window.webkitAudioContext)(); const o = a.createOscillator(); const g = a.createGain(); o.type='sine'; o.frequency.value=freq; g.gain.value=vol; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime+dur); }catch(e){} }
+
+function update(){ if(!playing) return; player.update(); for(let e of enemies) e.update(); // bullets kept for legacy but not used now
+
+  // collect coins
+  for(let c of collectibles){ if(c.collected) continue; if(rectIntersect(player.x,player.y,player.w,player.h,c.x-c.r,c.y-c.r,c.r*2,c.r*2)){ c.collected=true; score += 10; scoreEl.textContent = score; playSound(1000,0.05); checkGearUnlocks(); }}
+
+  // player-enemy collisions (simple)
+  for(let e of enemies){ if(e.dead) continue; if(rectIntersect(player.x,player.y,player.w,player.h,e.x,e.y,e.w,e.h)){
+    lives--; livesEl.textContent = lives; playSound(220,0.12);
+    if(lives<=0){ playing=false; centerMsg.innerHTML = `<div style="background:rgba(0,0,0,0.6);padding:18px;border-radius:12px;">Game Over<br><span class=\"btn\" onclick=\"init()\">Restart</span></div>`; }
+    else{ // respawn
+      const L = LEVELS[(level-1)%LEVELS.length]; player.x = L.start[0]; player.y = L.start[1]; player.vx=0; player.vy=0; }
+  }}
+
+  // level clear
+  const anyCoins = collectibles.some(c=>!c.collected);
+  const anyEnemies = enemies.some(e=>!e.dead);
+  if(!anyCoins && !anyEnemies){ playing=false; flashCenter('Level cleared!'); centerMsg.innerHTML = `<div style="background:rgba(0,0,0,0.6);padding:18px;border-radius:12px;">Level cleared!<br><span class=\"btn\" onclick=\"nextLevel()\">Next</span></div>`; }
+}
+
+function nextLevel(){ level++; levelEl.textContent = level; spawnLevel((level-1)); playing=true; // carry score; allow unlocking on score thresholds
+}
+
+function draw(){ ctx.clearRect(0,0,W,H); // background subtle
+  for(let p of platforms) p.draw(); for(let c of collectibles) c.draw(); for(let e of enemies) e.draw(); player.draw();
+}
+
+function loop(){ update(); draw(); requestAnimationFrame(loop); }
+
+// responsive
+window.addEventListener('resize', ()=>{ const el=document.getElementById('game'); const scale = Math.min(window.innerWidth/1000, window.innerHeight/600, 1); el.style.transform = `scale(${scale})`; el.style.transformOrigin='center top'; });
+
+// init
+platforms=[]; enemies=[]; collectibles=[]; bullets=[];
+init(); loop();
+
+// expose for UI
+window.init = init; window.nextLevel = nextLevel;
+
+</script>
+</body>
+</html>
