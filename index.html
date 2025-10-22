@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pirate Platformer</title>
+  <style>
+    body { margin: 0; background: #87ceeb; overflow: hidden; }
+    canvas { display: block; margin: auto; background: #5bc0de; }
+  </style>
+</head>
+<body>
+  <canvas id="game" width="800" height="450"></canvas>
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    let player = {x: 100, y: 350, w: 32, h: 32, vx: 0, vy: 0, gear: 1, score: 0};
+    const gravity = 0.6;
+    const ground = 400;
+    const keys = {};
+
+    const imgPlayer = new Image();
+    imgPlayer.src = 'assets/player.png';
+    const imgEnemy = new Image();
+    imgEnemy.src = 'assets/enemy.png';
+    const imgCoin = new Image();
+    imgCoin.src = 'assets/coin.png';
+
+    document.addEventListener('keydown', e => keys[e.code] = true);
+    document.addEventListener('keyup', e => keys[e.code] = false);
+
+    function update() {
+      // Move player
+      if (keys['ArrowRight']) player.vx = 4;
+      else if (keys['ArrowLeft']) player.vx = -4;
+      else player.vx = 0;
+
+      if (keys['Space'] && player.y >= ground - player.h) player.vy = -12;
+
+      player.vy += gravity;
+      player.y += player.vy;
+      if (player.y >= ground - player.h) { player.y = ground - player.h; player.vy = 0; }
+      player.x += player.vx;
+
+      // Score increase demo
+      player.score += 0.1;
+      if (player.score >= 100 && player.gear < 2) player.gear = 2;
+      if (player.score >= 250 && player.gear < 3) player.gear = 3;
+
+      draw();
+      requestAnimationFrame(update);
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(imgPlayer, player.x, player.y, player.w, player.h);
+      ctx.fillStyle = 'black';
+      ctx.font = '16px Arial';
+      ctx.fillText('Gear: ' + player.gear, 10, 20);
+      ctx.fillText('Score: ' + Math.floor(player.score), 10, 40);
+    }
+
+    imgPlayer.onload = () => update();
+  </script>
+</body>
+</html>
